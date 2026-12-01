@@ -115,6 +115,9 @@ async function pageAdminClaim(v, id) {
       <div class="card card-pad"><h4>${icon('message-square-quote', 'sm')}Claimant’s statement</h4>
         <p class="q">${esc(c.claim_description)}</p>
         <h4 style="margin-top:18px">${icon('key-round', 'sm')}Proof offered</h4><p class="q">${esc(c.proof_details || '—')}</p>
+        ${c.proof_match ? `<div class="alert ${c.proof_match.percent >= 50 ? 'ok' : c.proof_match.percent >= 20 ? 'warn' : 'danger'}" style="margin-top:12px">${icon('scan-search', 'sm')}<div>
+          <b>${c.proof_match.percent}% of the secret detail matched</b> (${c.proof_match.words.length} of ${c.proof_match.total} key words, typos allowed)
+          ${c.proof_match.words.length ? `<div class="terms" style="margin-top:6px">${c.proof_match.words.map(w => `<span>${esc(w)}</span>`).join('')}</div>` : ''}</div></div>` : ''}
         ${c.proof_image ? `<div class="mini-gallery"><img src="${esc(c.proof_image)}" id="proofimg" alt="Proof"></div>` : ''}
         <dl class="kv" style="margin-top:18px"><dt>Name</dt><dd>${esc(c.claimant)}</dd><dt>Roll no.</dt><dd class="mono">${esc(c.roll_no || '—')}</dd><dt>Department</dt><dd>${esc(p.department || '—')}</dd><dt>Phone</dt><dd class="mono">${esc(p.phone || '—')}</dd><dt>Trust score</dt><dd>${trustMeter(p.trust_score)}</dd><dt>Claim record</dt><dd>${p.total_claims} filed · ${p.successful_claims} returned · <span style="color:var(--danger)">${p.rejected_claims} rejected</span></dd></dl></div>
       <div class="card card-pad" id="lcol"><h4>${icon('search-x', 'sm')}Linked lost report</h4>

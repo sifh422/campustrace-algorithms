@@ -142,6 +142,7 @@ function itemCard(it, kind) {
       <div class="tag-meta">
         <span>${icon('map-pin', 'sm')}<span>${esc(it.location)} · ${esc(it.building)}</span></span>
         <span>${icon('calendar', 'sm')}<span>${fmtDate(date, { day: 'numeric', month: 'short' })} · ${relDay(date)}</span></span>
+        ${it.distance_m != null ? `<span style="color:var(--brand)">${icon('navigation', 'sm')}<span><b>${fmtDist(it.distance_m)}</b> from you</span></span>` : ''}
       </div>
     </div>
   </a>`;
@@ -300,7 +301,6 @@ function shell(active) {
         ${link('#/browse/lost', 'search-x', 'Lost items', 'lost')}
         ${link('#/map', 'map', 'Campus map', 'map')}
         ${link('#/help', 'circle-help', 'How it works', 'help')}
-        ${link('#/algorithms', 'binary', 'Algorithms', 'algorithms')}
       </nav>
       <nav class="nav-group">
         <div class="nav-label">My activity</div>
@@ -352,11 +352,42 @@ function shell(active) {
   <div id="notif-holder"></div>`;
 }
 
+// Search-box autocomplete: words come from a trie of all open reports on the server (/api/search/suggest).
+function attachSuggest(input, onPick) {
+  if (!input) return;
+  const box = document.createElement('div');
+  box.className = 'suggest hide';
+  input.parentElement.style.position = 'relative';
+  input.parentElement.append(box);
+  let timer, active = -1, items = [];
+  const close = () => { box.classList.add('hide'); active = -1; };
+  const draw = () => {
+    box.innerHTML = items.map((w, i) => `<button type="button" class="${i === active ? 'on' : ''}" data-i="${i}">${icon('search', 'sm')}${esc(w)}</button>`).join('');
+    box.classList.toggle('hide', !items.length);
+    $$('button', box).forEach(b => b.onmousedown = e => { e.preventDefault(); input.value = items[b.dataset.i]; close(); onPick(input.value); });
+  };
+  input.setAttribute('autocomplete', 'off');
+  input.addEventListener('input', () => {
+    clearTimeout(timer);
+    const q = input.value.trim();
+    if (q.length < 2) { items = []; return draw(); }
+    timer = setTimeout(async () => { try { items = (await api('/search/suggest' + qs({ q }))).suggestions; active = -1; draw(); } catch { /* ignore */ } }, 180);
+  });
+  input.addEventListener('keydown', e => {
+    if (box.classList.contains('hide')) return;
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); active = (active + (e.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length; draw(); }
+    else if (e.key === 'Enter' && active >= 0) { e.preventDefault(); input.value = items[active]; close(); onPick(input.value); }
+    else if (e.key === 'Escape') close();
+  });
+  input.addEventListener('blur', () => setTimeout(close, 120));
+}
+
 function mountShell(active) {
   $('#app').innerHTML = shell(active);
   const sh = $('#shell');
   $('#logout').onclick = async () => { await api('/auth/logout', { method: 'POST' }); S.me = null; go('#/login'); };
   $('#gsearch').onsubmit = e => { e.preventDefault(); $('#gsearch').classList.remove('open'); go('#/browse/found' + qs({ q: e.target.q.value.trim(), all: '' })); };
+  attachSuggest($('#gsearch input'), w => go('#/browse/found' + qs({ q: w })));
   $('#bell').onclick = toggleNotifs;
   $('#theme').onclick = toggleTheme;
   $('#menu').onclick = () => sh.classList.add('drawer-open');
@@ -439,7 +470,6 @@ async function route() {
     history: ['history', v => pageHistory(v)],
     profile: ['profile', v => pageProfile(v)],
     help: ['help', v => pageHelp(v)],
-    algorithms: ['algorithms', v => pageAlgorithms(v)],
     notifications: ['', v => pageNotifications(v)],
   };
   const adminTable = {

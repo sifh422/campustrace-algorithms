@@ -105,6 +105,7 @@ async function pageHome(v) {
     <div class="section-title"><span>Your activity</span><a class="link" href="#/mine">My listings →</a></div>
     <div class="kpis"><div class="kpi"><label>Lost reports</label><b>${m.lost}</b></div><div class="kpi"><label>Found listings</label><b>${m.found}</b></div><div class="kpi"><label>Recovered</label><b>${m.recovered}</b></div><div class="kpi"><label>Trust score</label><b>${S.me.trust_score}<small>/100</small></b></div></div>`;
   $('#hsearch').onsubmit = e => { e.preventDefault(); go('#/browse/found' + qs({ q: e.target.q.value.trim() })); };
+  attachSuggest($('#hsearch input'), w => go('#/browse/found' + qs({ q: w })));
   const map = makeMap($('#hmap'), { scroll: false, zoom: 15 });
   if (map) {
     const pts = [];
@@ -118,6 +119,7 @@ async function pageHome(v) {
 async function pageBrowse(v, kind, q) {
   const statuses = kind === 'lost' ? ['open', 'matched', 'recovered', 'closed'] : ['available', 'claim_pending', 'returned', 'disposed'];
   const rows = await api(`/${kind}` + qs(q));
+  const dym = q.q ? (await api('/search/suggest' + qs({ q: q.q })).catch(() => ({}))).didYouMean : null;
   const view = S.view;
   v.innerHTML = `
     <div class="page-head"><div><div class="eyebrow">${icon(kind === 'lost' ? 'search-x' : 'package-search', 'sm')}${kind === 'lost' ? 'Lost items' : 'Found items'}</div>
@@ -139,37 +141,47 @@ async function pageBrowse(v, kind, q) {
         <button class="btn ghost sm" type="button" id="clear">${icon('x', 'sm')}Clear</button>
       </div>
     </form>
-    <div class="result-bar"><span class="muted">${rows.length} ${rows.length === 1 ? 'item' : 'items'}</span>
-      <div class="row"><select class="input" id="sort" style="height:34px;width:auto">${[['newest', 'Newest first'], ['oldest', 'Oldest first'], ['title', 'A → Z'], ['viewed', 'Most viewed']].map(([k, t]) => `<option value="${k}" ${q.sort === k ? 'selected' : ''}>${t}</option>`).join('')}</select>
+    ${dym ? `<p class="dym">${icon('sparkles', 'sm')} Did you mean <a class="link" href="#/browse/${kind}${qs({ ...q, q: dym })}"><b>${esc(dym)}</b></a>?</p>` : ''}
+    <div class="result-bar"><span class="muted">${rows.length} ${rows.length === 1 ? 'item' : 'items'}${q.q ? ' · best match first (typos allowed)' : ''}${q.sort === 'near' ? ' · nearest first' : ''}</span>
+      <div class="row"><select class="input" id="sort" style="height:34px;width:auto">${[['newest', q.q ? 'Best match' : 'Newest first'], ['near', 'Nearest to me'], ['oldest', 'Oldest first'], ['title', 'A → Z'], ['viewed', 'Most viewed']].map(([k, t]) => `<option value="${k}" ${q.sort === k ? 'selected' : ''}>${t}</option>`).join('')}</select>
       <div class="seg"><button data-view="grid" class="${view === 'grid' ? 'on' : ''}" title="Grid">${icon('layout-grid', 'sm')}</button><button data-view="list" class="${view === 'list' ? 'on' : ''}" title="List">${icon('list', 'sm')}</button></div>
       <a class="btn sm" href="#/map${qs({ kind })}">${icon('map', 'sm')}Map</a></div></div>
     ${rows.length ? (view === 'grid' ? `<div class="items">${rows.map(i => itemCard(i, kind)).join('')}</div>` : `<div class="card rows">${rows.map(i => itemRow(i, kind)).join('')}</div>`)
       : `<div class="card">${emptyState('search', 'Nothing matches these filters', 'Try a wider date range or another category.', kind === 'lost' ? '' : '<a class="btn lost" href="#/report/lost">Report it as lost</a>')}</div>`}`;
   const form = $('#filters');
   const base = `#/browse/${kind}`;
-  const apply = () => { const fd = Object.fromEntries(new FormData(form)); fd.sort = $('#sort').value === 'newest' ? '' : $('#sort').value; go(base + qs(fd)); };
-  form.addEventListener('change', apply);
+  const apply = (extra = {}) => { const fd = Object.fromEntries(new FormData(form)); fd.sort = $('#sort').value === 'newest' ? '' : $('#sort').value; if (fd.sort === 'near') { fd.lat = q.lat; fd.lng = q.lng; } go(base + qs({ ...fd, ...extra })); };
+  form.addEventListener('change', e => { if (e.target.name !== 'q') apply(); });
   form.addEventListener('submit', e => { e.preventDefault(); apply(); });
-  let tm; $('input[name=q]', form).addEventListener('input', () => { clearTimeout(tm); tm = setTimeout(apply, 450); });
+  attachSuggest($('input[name=q]', form), () => apply());
   $('#clear').onclick = () => go(base);
   $('#ft').onclick = () => form.classList.toggle('open');
   if (Object.keys(q).some(k => !['q', 'sort'].includes(k))) form.classList.add('open');
-  $('#sort').onchange = apply;
+  $('#sort').onchange = () => {
+    if ($('#sort').value !== 'near') return apply();
+    // nearest-first: the server sorts by haversine distance from the student's GPS position
+    if (!navigator.geolocation) { toast('Location is not available — using the campus centre', true); const [lat, lng] = campusCenter(); return apply({ lat, lng }); }
+    navigator.geolocation.getCurrentPosition(p => apply({ lat: p.coords.latitude.toFixed(6), lng: p.coords.longitude.toFixed(6) }),
+      () => { toast('Location permission denied — using the campus centre'); const [lat, lng] = campusCenter(); apply({ lat, lng }); }, { timeout: 8000 });
+  };
   $$('[data-view]').forEach(b => b.onclick = () => { S.view = b.dataset.view; localStorage.setItem('ct_view', S.view); route(); });
 }
 
 // ---------------- campus map ----------------
 async function pageMap(v, q) {
   const d = await api('/map');
-  const show = { lost: q.kind !== 'found', found: q.kind !== 'lost', desk: true };
+  const show = { lost: q.kind !== 'found', found: q.kind !== 'lost', desk: true, hot: true };
   v.innerHTML = `<div class="page-head"><div><div class="eyebrow">${icon('map', 'sm')}Campus map</div><h1>Where things were lost & found</h1>
       <p>Every open report is pinned by its GPS coordinates. Tap a pin to open it, or get directions to a desk in Google Maps.</p></div>
-      <div class="seg" id="layers">${[['lost', 'Lost'], ['found', 'Found'], ['desk', 'Desks']].map(([k, t]) => `<button data-k="${k}" class="${show[k] ? 'on' : ''}">${t}</button>`).join('')}</div></div>
+      <div class="seg" id="layers">${[['lost', 'Lost'], ['found', 'Found'], ['desk', 'Desks'], ['hot', 'Hotspots']].map(([k, t]) => `<button data-k="${k}" class="${show[k] ? 'on' : ''}">${t}</button>`).join('')}</div></div>
     <div class="card" style="padding:8px"><div class="map-full" id="bigmap"></div></div>
-    <div class="row wrap" style="margin-top:12px"><button class="btn sm" id="locate">${icon('locate-fixed', 'sm')}Show my location</button><span class="muted small">${d.pins.length} open reports · ${d.desks.length} desks · map data © OpenStreetMap</span></div>`;
+    <div class="row wrap" style="margin-top:12px"><button class="btn sm" id="locate">${icon('locate-fixed', 'sm')}Show my location</button><span class="muted small">${d.pins.length} open reports · ${d.desks.length} desks · ${d.hotspots.length} hotspot${d.hotspots.length === 1 ? '' : 's'} · map data © OpenStreetMap</span></div>
+    ${d.hotspots.length ? `<div class="card" style="margin-top:14px"><div class="card-head"><h3>${icon('flame', 'sm')}Where things get lost most</h3><span class="muted small">areas with 3+ reports within ~120 m</span></div>${d.hotspots.slice(0, 5).map(h => `<div class="desk"><div class="ic" style="background:var(--lost-soft);color:var(--lost)">${icon('flame')}</div><div><b>${h.count} reports</b><div class="muted small">mostly ${esc(h.top_category || 'mixed items')} · ${h.lost} lost</div></div><a class="btn sm" target="_blank" rel="noopener" href="${gmaps(h.latitude, h.longitude)}">Google Maps ↗</a></div>`).join('')}</div>` : ''}`;
   const map = makeMap($('#bigmap'));
   if (!map) return;
-  const layers = { lost: L.layerGroup(), found: L.layerGroup(), desk: L.layerGroup() };
+  const layers = { lost: L.layerGroup(), found: L.layerGroup(), desk: L.layerGroup(), hot: L.layerGroup() };
+  // hotspots come from spatial grid hashing on the server (lib/search.js → hotspots)
+  d.hotspots.forEach(h => L.circle([h.latitude, h.longitude], { radius: 90, color: '#b9461d', weight: 1.5, fillColor: '#b9461d', fillOpacity: 0.18 }).bindPopup(`<b>Hotspot: ${h.count} reports</b><br><small>mostly ${esc(h.top_category || 'mixed items')} · ${h.lost} lost</small>`).addTo(layers.hot));
   const pts = [];
   d.pins.forEach(p => { L.marker([p.latitude, p.longitude], { icon: pinIcon(p.kind, p.icon) }).bindPopup(pinPopup(p)).addTo(layers[p.kind]); pts.push([p.latitude, p.longitude]); });
   d.desks.forEach(sp => L.marker([sp.latitude, sp.longitude], { icon: pinIcon('desk') }).bindPopup(`<b>${esc(sp.name)}</b><br><small>${esc(sp.location)} · ${esc(sp.open_hours)}</small><br><small>${sp.items_held} items held</small><br><a href="${gdir(sp.latitude, sp.longitude)}" target="_blank" rel="noopener">Directions in Google Maps ↗</a>`).addTo(layers.desk));
@@ -233,7 +245,7 @@ async function pageReport(v, kind, editId) {
             <label><input type="radio" name="custody" value="desk" checked><div><b>I handed it in at a desk</b><small>Security office, library counter, department office…</small></div></label>
             <label><input type="radio" name="custody" value="me"><div><b>I’m keeping it for now</b><small>You can hand it in later from the item page</small></div></label>
           </div>
-          <label class="field" id="deskf" style="margin-top:14px"><span>Desk</span><select class="input" name="storage_point_id">${deskOptions()}</select><small>Staff at the desk will confirm they received it.</small></label>
+          <label class="field" id="deskf" style="margin-top:14px"><span>Desk</span><select class="input" name="storage_point_id">${deskOptions()}</select><small id="deskhint" style="color:var(--brand)"></small><small>Staff at the desk will confirm they received it.</small></label>
         </div>` : ''}
         <div class="form-section"><h3><span class="n">${lost ? 4 : it ? 4 : 5}</span>${lost ? 'Proof of ownership & reward' : 'Secret verification detail'}</h3>
           <p>${lost ? 'Private — only the security desk sees this when verifying your claim.' : 'Private — something only the true owner would know. Staff compare claims against it.'}</p>
@@ -255,14 +267,27 @@ async function pageReport(v, kind, editId) {
 
   const photos = photoPicker($('#photos'), { existing: it?.images || [], onDeleteExisting: id => api(`/images/${id}`, { method: 'DELETE' }) });
   const form = $('#rf');
+  // found items: pick the nearest hand-in desk to where the item was found (haversine, server side)
+  let deskTouched = false;
+  const suggestDesk = async (lat, lng) => {
+    if (lost || it || !form.storage_point_id) return;
+    try {
+      const near = await api('/desks/nearest' + qs({ lat, lng }));
+      if (!near.length) return;
+      if (!deskTouched) form.storage_point_id.value = near[0].point_id;
+      $('#deskhint').innerHTML = `${icon('navigation', 'sm')} Nearest desk: <b>${esc(near[0].name)}</b> — ${fmtDist(near[0].distance_m)} away${near[1] ? ` · next: ${esc(near[1].name)} (${fmtDist(near[1].distance_m)})` : ''}`;
+    } catch { /* ignore */ }
+  };
   const setPin = ll => {
     form.latitude.value = ll ? ll.lat.toFixed(6) : ''; form.longitude.value = ll ? ll.lng.toFixed(6) : '';
     $('#coords').innerHTML = ll ? `Pin: ${ll.lat.toFixed(6)}, ${ll.lng.toFixed(6)} · <a class="link" target="_blank" rel="noopener" href="${gmaps(ll.lat.toFixed(6), ll.lng.toFixed(6))}">View in Google Maps ↗</a>` : 'No exact pin — the place’s coordinates will be used';
+    if (ll) suggestDesk(ll.lat, ll.lng);
   };
   const startLoc = S.meta.locations.find(l => String(l.location_id) === String(it?.location_id));
   const picker = mapPicker($('#pick'), { lat: it?.exact_pin ? it.latitude : null, lng: it?.exact_pin ? it.longitude : null, onPick: setPin });
   if (startLoc && !it?.exact_pin) picker.center?.([startLoc.latitude, startLoc.longitude]);
-  form.location_id.onchange = () => { const l = S.meta.locations.find(x => String(x.location_id) === form.location_id.value); if (l) picker.center?.([l.latitude, l.longitude]); };
+  form.location_id.onchange = () => { const l = S.meta.locations.find(x => String(x.location_id) === form.location_id.value); if (l) { picker.center?.([l.latitude, l.longitude]); if (!form.latitude.value) suggestDesk(l.latitude, l.longitude); } };
+  if (form.storage_point_id) form.storage_point_id.addEventListener('change', () => { deskTouched = true; });
   $('#gps').onclick = () => {
     if (!navigator.geolocation) return toast('Location is not available in this browser', true);
     navigator.geolocation.getCurrentPosition(p => picker.setPlace(L.latLng(p.coords.latitude, p.coords.longitude)), () => toast('Could not get your location — tap the map instead', true), { enableHighAccuracy: true, timeout: 8000 });
@@ -277,11 +302,33 @@ async function pageReport(v, kind, editId) {
     const btn = $('#submit'); btn.disabled = true;
     try {
       const body = Object.fromEntries(new FormData(form)); body.images = photos.get();
+      if (!it) {
+        // duplicate check (fuzzy Jaccard similarity) before creating a new report
+        const dups = await api('/reports/similar', { body: { kind, title: body.title, description: body.description, color: body.color, brand: body.brand, category_id: body.category_id, date: body[`${kind}_date`], latitude: body.latitude, longitude: body.longitude } });
+        if (dups.length && !(await duplicateDialog(kind, dups))) { btn.disabled = false; return; }
+      }
       const r = await api(it ? `/${kind}/${editId}` : `/${kind}`, { method: it ? 'PUT' : 'POST', body });
       toast(it ? 'Changes saved' : r.matches ? `Report saved — ${r.matches} possible match${r.matches > 1 ? 'es' : ''} found` : 'Report saved. We will notify you when something matches.');
       go(`#/${kind}/${it ? editId : r.lost_id || r.found_id}`);
     } catch (err) { toast(err.message, true); btn.disabled = false; }
   };
+}
+
+// Asks the user whether to continue when similar reports already exist. Resolves true = submit anyway.
+function duplicateDialog(kind, dups) {
+  return new Promise(resolve => {
+    const mine = kind === 'lost';
+    modal(`<div class="modal-head"><h3>${mine ? 'You may have reported this already' : 'This item may already be listed'}</h3>
+        <p>${mine ? 'One of your open lost reports looks very similar. Editing it keeps matching in one place.' : 'Someone listed a very similar item nearby in the last few days. If it is the same item, there is no need to list it again.'}</p></div>
+      <div class="modal-body stack" style="gap:10px">${dups.map(d => `<a class="item-row card" style="grid-template-columns:minmax(0,1fr) auto" href="#/${d.kind}/${d.id}" data-close>
+        <div><b>${esc(d.title)}</b><small><span class="mono">${esc(d.ref_code)}</span> · ${esc(d.location || '')} · ${fmtDate(d.item_date, { day: 'numeric', month: 'short' })}${d.distance_m != null ? ` · ${fmtDist(d.distance_m)} away` : ''}</small></div>
+        ${chip(d.similarity >= 0.7 ? 'high' : 'medium', `${Math.round(d.similarity * 100)}% similar`)}</a>`).join('')}</div>
+      <div class="modal-foot"><button class="btn" id="dupno" data-close>Cancel</button><button class="btn primary" id="dupyes">It’s different — submit</button></div>`,
+    (m, close) => {
+      $('#dupyes', m).onclick = () => { close(); resolve(true); };
+      $$('[data-close]', m).forEach(b => b.addEventListener('click', () => resolve(false)));
+    });
+  });
 }
 
 // ---------------- detail helpers ----------------
@@ -432,7 +479,8 @@ function custodyCard(it) {
   return `<div class="card"><div class="card-head"><h3>${icon('route', 'sm')}Custody — who has it</h3>${chip(st)}</div>
     <div class="card-pad stack" style="gap:14px">
       <div class="custody-now"><div class="ic">${icon(now[0])}</div><div><b>${now[1]}</b><small>${now[2]}</small>
-        ${it.desk_latitude && ['submitted', 'at_desk'].includes(st) ? `<a class="link small" target="_blank" rel="noopener" href="${gdir(it.desk_latitude, it.desk_longitude)}">Directions to desk ↗</a>` : ''}</div></div>
+        ${it.desk_latitude && ['submitted', 'at_desk'].includes(st) ? `<a class="link small" target="_blank" rel="noopener" href="${gdir(it.desk_latitude, it.desk_longitude)}">Directions to desk ↗</a>` : ''}
+        ${st === 'with_finder' ? '<div id="neardesk" class="small" style="margin-top:6px"></div>' : ''}</div></div>
       <ul class="timeline">${it.custody.map(c => `<li><b>${CUSTODY_TEXT[c.action]}</b><p>${c.storage_point ? esc(c.storage_point) + ' · ' : ''}by ${esc(c.performed_by_name)}${c.holder_name && c.action !== 'kept_by_finder' ? ` → held by ${esc(c.holder_name)}` : ''}</p><small>${fmtDT(c.created_at)}${c.note ? ' · ' + esc(c.note) : ''}</small></li>`).join('')}</ul>
       <div class="action-bar">
         ${(it.is_finder || it.is_staff) && st === 'with_finder' ? `<button class="btn sm primary" id="submit-desk">${icon('archive', 'sm')}I handed it in at a desk</button>` : ''}
@@ -444,7 +492,7 @@ function custodyCard(it) {
 }
 function deskModal(title, text, action, it) {
   modal(`<div class="modal-head"><h3>${esc(title)}</h3><p>${esc(text)}</p></div>
-    <form id="df"><div class="modal-body stack"><label class="field"><span>Desk</span><select class="input" name="storage_point_id">${deskOptions(it.storage_point_id)}</select></label>
+    <form id="df"><div class="modal-body stack"><label class="field"><span>Desk</span><select class="input" name="storage_point_id">${deskOptions(it.storage_point_id || it.nearest_desk_id)}</select>${it.nearest_desk_id ? '<small style="color:var(--brand)">Pre-selected: the desk nearest to where the item was found</small>' : ''}</label>
       <label class="field"><span>Note <em>(optional)</em></span><input class="input" name="note" placeholder="e.g. handed to the guard on duty"></label></div>
     <div class="modal-foot"><button type="button" class="btn" data-close>Cancel</button><button class="btn primary">Confirm</button></div></form>`,
   (m, close) => { $('#df', m).onsubmit = async e => { e.preventDefault(); try { await api(`/found/${it.found_id}/${action}`, { body: Object.fromEntries(new FormData(e.target)) }); close(); toast('Custody updated'); route(); } catch (err) { toast(err.message, true); } }; });
@@ -499,6 +547,14 @@ async function pageFound(v, id) {
       </aside>
     </div>`;
   bindGallery(it, 'found'); drawDetailMap(it, 'found'); bindComments(it, 'found');
+  if ($('#neardesk')) {
+    // item still with the finder → show the nearest desks to where it was found (haversine, top-3)
+    api('/desks/nearest' + qs({ lat: it.latitude, lng: it.longitude })).then(near => {
+      if (!near.length || !$('#neardesk')) return;
+      it.nearest_desk_id = near[0].point_id;
+      $('#neardesk').innerHTML = `${icon('navigation', 'sm')} Nearest desk: <b>${esc(near[0].name)}</b> — ${fmtDist(near[0].distance_m)} · <a class="link" target="_blank" rel="noopener" href="${gdir(near[0].latitude, near[0].longitude)}">Directions ↗</a>`;
+    }).catch(() => {});
+  }
   $('#claim')?.addEventListener('click', () => claimModal(it));
   $('#share').onclick = () => shareItem('found', it);
   $('#del')?.addEventListener('click', () => deleteReport('found', it.found_id));

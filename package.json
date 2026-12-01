@@ -7,7 +7,8 @@
                     "start":  "node server.js",
                     "setup":  "node db/setup.js",
                     "bench":  "node bench/benchmark.js",
-                    "test":  "node bench/test-algorithms.js"
+                    "test":  "node bench/test-algorithms.js",
+                    "test:features":  "node bench/test-features.js"
                 },
     "keywords":  [
 

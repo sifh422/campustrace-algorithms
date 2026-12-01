@@ -96,7 +96,7 @@ const settings = () => Object.fromEntries(all('SELECT setting_key, setting_value
 
 function listFilters(q, dateCol) {
   const where = [], params = [];
-  if (q.q) { where.push('(title LIKE ? OR description LIKE ? OR brand LIKE ? OR color LIKE ? OR ref_code LIKE ?)'); const s = `%${q.q}%`; params.push(s, s, s, s, s); }
+  // free-text search is not done with LIKE: rows are ranked by lib/search.js (typo-tolerant relevance)
   if (q.category) { where.push('category_id = ?'); params.push(Number(q.category)); }
   if (q.location) { where.push('location_id = ?'); params.push(Number(q.location)); }
   if (q.zone) { where.push('zone = ?'); params.push(q.zone); }
@@ -157,18 +157,55 @@ app.get('/api/meta', wrap(() => ({
   settings: settings(),
 })));
 
-// ---------- algorithms (Introduction to Analysis of Algorithms) ----------
-const ALG = require('./lib/algorithms');
-app.get('/api/algorithms/benchmark', wrap(() => {
-  const file = path.join(__dirname, 'docs', 'benchmark.json');
-  return fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : { rows: [], micros: [] };
+// ---------- smart search, autocomplete, nearest desk, duplicate check (lib/search.js) ----------
+const SEARCH = require('./lib/search');
+let searchVersion = 0;                       // bumped whenever reports change, so the trie is rebuilt
+let trieCache = { version: -1, at: 0, trie: null };
+const touchSearch = () => { searchVersion++; };
+function vocabularyTrie() {
+  if (trieCache.version !== searchVersion || Date.now() - trieCache.at > 60000) {
+    const rows = [...all("SELECT title, description, brand, color, category, location FROM v_found_public WHERE status IN ('available','claim_pending')"),
+      ...all("SELECT title, description, brand, color, category, location FROM v_lost_public WHERE status IN ('open','matched')")];
+    trieCache = { version: searchVersion, at: Date.now(), trie: SEARCH.buildTrie(rows) };
+  }
+  return trieCache.trie;
+}
+
+// autocomplete for the last word typed + "did you mean" for the whole query
+app.get('/api/search/suggest', wrap(req => {
+  const q = str(req.query.q, 80).toLowerCase();
+  const trie = vocabularyTrie();
+  const parts = q.split(/\s+/);
+  const last = parts.pop() || '';
+  const head = parts.join(' ');
+  const suggestions = last.length >= 2 ? trie.suggest(last, 6).filter(w => w !== last).map(w => (head ? `${head} ${w}` : w)) : [];
+  return { suggestions, didYouMean: q.length >= 4 ? SEARCH.didYouMean(q, trie) : null };
 }));
-app.post('/api/algorithms/edit-distance', wrap(req => {
-  const a = str(req.body.a, 14).toLowerCase(), b = str(req.body.b, 14).toLowerCase();
-  if (!a || !b) fail(400, 'Enter two words');
-  const started = process.hrtime.bigint();
-  const table = ALG.editDistanceTable(a, b);
-  return { a, b, table, distance: table[a.length][b.length], us: Number(process.hrtime.bigint() - started) / 1e3 };
+
+// the 3 nearest hand-in desks to a GPS point
+app.get('/api/desks/nearest', wrap(req => {
+  const lat = num(req.query.lat), lng = num(req.query.lng);
+  if (lat == null || lng == null) fail(400, 'lat and lng are required');
+  return SEARCH.nearest(lat, lng, all('SELECT point_id, name, open_hours, location, latitude, longitude FROM v_desk_load'), 3);
+}));
+
+// before saving a report: is it probably a duplicate?
+//   lost  → compare with the same student's open lost reports
+//   found → compare with open found items in the same category listed within ±3 days (anyone could have listed it)
+app.post('/api/reports/similar', wrap(req => {
+  const b = req.body || {};
+  const draft = { title: str(b.title, 100), description: str(b.description), color: str(b.color, 40), brand: str(b.brand, 40) };
+  if (!draft.title) return [];
+  let pool;
+  if (b.kind === 'lost') {
+    pool = all("SELECT lost_id AS id, 'lost' AS kind, ref_code, title, description, color, brand, lost_date AS item_date, location FROM v_lost_public WHERE user_id = ? AND status IN ('open','matched')", req.user.user_id);
+  } else {
+    const d = str(b.date, 10) || new Date().toISOString().slice(0, 10);
+    pool = all(`SELECT found_id AS id, 'found' AS kind, ref_code, title, description, color, brand, found_date AS item_date, location, latitude, longitude
+                FROM v_found_public WHERE status IN ('available','claim_pending') AND category_id = ? AND ABS(julianday(found_date) - julianday(?)) <= 3`, num(b.category_id), d);
+    if (num(b.latitude) != null) pool = SEARCH.sortByDistance(num(b.latitude), num(b.longitude), pool).filter(p => p.distance_m == null || p.distance_m <= 400);
+  }
+  return SEARCH.similarReports(draft, pool, 0.45, 3);
 }));
 
 // ---------- QR code (SVG) ----------
@@ -203,7 +240,12 @@ app.get('/api/dashboard', wrap(req => {
 }));
 
 // ---------- map ----------
-app.get('/api/map', wrap(() => ({ pins: all('SELECT * FROM v_map_pins'), desks: all('SELECT * FROM v_desk_load WHERE latitude IS NOT NULL'), settings: settings() })));
+app.get('/api/map', wrap(() => {
+  const pins = all('SELECT * FROM v_map_pins');
+  // hotspots use every report ever made (not only open ones) — where things get lost most often
+  const history = all(`SELECT 'lost' AS kind, category, latitude, longitude FROM v_lost_public UNION ALL SELECT 'found', category, latitude, longitude FROM v_found_public`);
+  return { pins, desks: all('SELECT * FROM v_desk_load WHERE latitude IS NOT NULL'), hotspots: SEARCH.hotspots(history, 120, 3), settings: settings() };
+}));
 
 // ---------- generic list / detail for both kinds ----------
 for (const kind of ['lost', 'found']) {
@@ -216,8 +258,12 @@ for (const kind of ['lost', 'found']) {
     const q = req.query;
     const f = listFilters(q, dateCol);
     if (q.mine) { f.where.push('user_id = ?'); f.params.push(req.user.user_id); }
-    const sql = `SELECT * FROM ${view} ${f.where.length ? 'WHERE ' + f.where.join(' AND ') : ''} ORDER BY ${(SORTS[q.sort] || SORTS.newest)(dateCol)} LIMIT 300`;
-    return all(sql, ...f.params);
+    const ranked = q.q || q.sort === 'near';
+    const sql = `SELECT * FROM ${view} ${f.where.length ? 'WHERE ' + f.where.join(' AND ') : ''} ORDER BY ${(SORTS[q.sort] || SORTS.newest)(dateCol)} LIMIT ${ranked ? 2000 : 300}`;
+    let rows = all(sql, ...f.params);
+    if (q.q) rows = SEARCH.rankSearch(q.q, rows);                                     // typo-tolerant relevance order
+    if (q.sort === 'near' && num(q.lat) != null) rows = SEARCH.sortByDistance(num(q.lat), num(q.lng), rows);   // nearest first
+    return rows.slice(0, 300);
   }));
 
   app.delete(`/api/${kind}/:id`, wrap(req => {
@@ -231,6 +277,7 @@ for (const kind of ['lost', 'found']) {
       run(`DELETE FROM ${table} WHERE ${idCol} = ?`, it[idCol]);
     });
     files.forEach(removeFile);
+    touchSearch();
     return { ok: true };
   }));
 
@@ -308,6 +355,7 @@ app.post('/api/lost', wrap(req => {
     addImages('lost', lid, b.images, req.user.user_id);
     return lid;
   });
+  touchSearch();
   return { lost_id: id, matches: matchLost(id) };
 }));
 
@@ -319,6 +367,7 @@ app.put('/api/lost/:id', wrap(req => {
   run(`UPDATE Lost_Items SET category_id = ?, location_id = ?, location_detail = ?, latitude = ?, longitude = ?, title = ?, description = ?, color = ?, brand = ?,
        identifying_marks = ?, reward_amount = ?, lost_date = ?, lost_time = ?, updated_at = datetime('now') WHERE lost_id = ?`, ...lostFields(b), it.lost_id);
   addImages('lost', it.lost_id, b.images, req.user.user_id);
+  touchSearch();
   return { ok: true, matches: rematchLost(it.lost_id) };
 }));
 
@@ -382,6 +431,7 @@ app.post('/api/found', wrap(req => {
     const sp = get('SELECT name FROM Storage_Points WHERE point_id = ?', num(b.storage_point_id));
     notifyStaff('custody', `Item dropped at ${sp.name}`, `Confirm receipt of "${str(b.title, 100)}".`, `#/found/${id}`);
   }
+  touchSearch();
   return { found_id: id, matches: matchFound(id) };
 }));
 
@@ -393,6 +443,7 @@ app.put('/api/found/:id', wrap(req => {
   run(`UPDATE Found_Items SET category_id = ?, location_id = ?, location_detail = ?, latitude = ?, longitude = ?, title = ?, description = ?, color = ?, brand = ?,
        hidden_detail = ?, found_date = ?, found_time = ?, updated_at = datetime('now') WHERE found_id = ?`, ...foundFields(b), it.found_id);
   addImages('found', it.found_id, b.images, req.user.user_id);
+  touchSearch();
   return { ok: true, matches: rematchFound(it.found_id) };
 }));
 
@@ -467,7 +518,7 @@ app.post('/api/claims', wrap(req => {
   const lostId = num(b.lost_id);
   if (lostId && !get('SELECT 1 FROM Lost_Items WHERE lost_id = ? AND user_id = ?', lostId, req.user.user_id)) fail(400, 'That lost report is not yours');
   const match = lostId ? get('SELECT match_id FROM Match_Records WHERE lost_id = ? AND found_id = ?', lostId, found.found_id) : null;
-  const risk = assessClaim({ claimantId: req.user.user_id, foundId: found.found_id, lostId, description: b.claim_description });
+  const risk = assessClaim({ claimantId: req.user.user_id, foundId: found.found_id, lostId, description: b.claim_description, proof: b.proof_details });
   const proofImage = b.proof_image ? saveImage(b.proof_image, 'proof') : null;
 
   const claimId = tx(() => Number(run(`INSERT INTO Claims (found_id, claimant_id, lost_id, match_id, claim_description, proof_details, proof_image, risk_score, risk_flags)
@@ -554,8 +605,15 @@ app.get('/api/admin/overview', staffOnly, wrap(() => ({
   byCategory: all('SELECT * FROM v_category_stats ORDER BY lost_count + found_count DESC'),
   byZone: all(`SELECT l.zone, COUNT(*) AS n FROM (SELECT location_id FROM Lost_Items UNION ALL SELECT location_id FROM Found_Items) x
                JOIN Locations l ON l.location_id = x.location_id GROUP BY l.zone ORDER BY n DESC`),
-  hotspots: all(`SELECT l.name, l.building, COUNT(*) AS n FROM (SELECT location_id FROM Lost_Items UNION ALL SELECT location_id FROM Found_Items) x
-                 JOIN Locations l ON l.location_id = x.location_id GROUP BY l.location_id ORDER BY n DESC LIMIT 6`),
+  // GPS clusters (spatial grid hashing), each named after the nearest campus place
+  hotspots: (() => {
+    const places = all('SELECT name, building, latitude, longitude FROM Locations');
+    const history = all(`SELECT 'lost' AS kind, category, latitude, longitude FROM v_lost_public UNION ALL SELECT 'found', category, latitude, longitude FROM v_found_public`);
+    return SEARCH.hotspots(history, 120, 3).slice(0, 6).map(h => {
+      const near = SEARCH.nearest(h.latitude, h.longitude, places, 1)[0] || {};
+      return { name: near.name || 'Campus', building: `${h.top_category || 'mixed items'} · within ~120 m`, n: h.count };
+    });
+  })(),
   weekly: all(`SELECT strftime('%Y-%W', d) AS wk, MIN(d) AS start, SUM(t = 'L') AS lost, SUM(t = 'F') AS found FROM
                (SELECT lost_date AS d, 'L' AS t FROM Lost_Items UNION ALL SELECT found_date, 'F' FROM Found_Items)
                WHERE d >= date('now', '-56 days') GROUP BY wk ORDER BY wk`),
@@ -582,6 +640,7 @@ app.get('/api/admin/claims/:id', staffOnly, wrap(req => {
   claim.flags = JSON.parse(claim.risk_flags || '[]');
   claim.found = get('SELECT v.*, f.hidden_detail FROM v_found_public v JOIN Found_Items f ON f.found_id = v.found_id WHERE v.found_id = ?', claim.found_id);
   claim.found_images = images('found', claim.found_id);
+  claim.proof_match = SEARCH.proofMatch(`${claim.claim_description || ''} ${claim.proof_details || ''}`, claim.found.hidden_detail);
   claim.lost = claim.lost_id ? get('SELECT v.*, li.identifying_marks FROM v_lost_public v JOIN Lost_Items li ON li.lost_id = v.lost_id WHERE v.lost_id = ?', claim.lost_id) : null;
   claim.lost_images = claim.lost_id ? images('lost', claim.lost_id) : [];
   claim.match = claim.match_id ? get('SELECT * FROM Match_Records WHERE match_id = ?', claim.match_id) : null;
