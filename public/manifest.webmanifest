@@ -1,0 +1,9 @@
+{
+  "name": "CampusTrace — Lost & Found",
+  "short_name": "CampusTrace",
+  "start_url": "/#/home",
+  "display": "standalone",
+  "background_color": "#f4f3ef",
+  "theme_color": "#1b4332",
+  "icons": [{ "src": "/img/mark.svg", "sizes": "any", "type": "image/svg+xml" }]
+}

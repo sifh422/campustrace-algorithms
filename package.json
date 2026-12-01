@@ -1,0 +1,26 @@
+{
+    "name":  "campustrace-algorithms",
+    "version":  "1.0.0",
+    "description":  "CampusTrace - Smart Lost \u0026 Found Matching System (Introduction to Analysis of Algorithms project, Rayat Bahra University)",
+    "main":  "server.js",
+    "scripts":  {
+                    "start":  "node server.js",
+                    "setup":  "node db/setup.js",
+                    "bench":  "node bench/benchmark.js",
+                    "test":  "node bench/test-algorithms.js"
+                },
+    "keywords":  [
+
+                 ],
+    "author":  "",
+    "license":  "ISC",
+    "type":  "commonjs",
+    "dependencies":  {
+                         "@fontsource/ibm-plex-mono":  "^5.3.0",
+                         "@fontsource/schibsted-grotesk":  "^5.3.0",
+                         "express":  "^5.3.0",
+                         "leaflet":  "^1.9.4",
+                         "lucide-static":  "^1.82.0",
+                         "qrcode":  "^1.5.4"
+                     }
+}

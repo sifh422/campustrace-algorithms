@@ -1,0 +1,50 @@
+{
+    "name":  "Rayat Bahra University",
+    "city":  "Kharar, Mohali (SAS Nagar), Punjab",
+    "address":  "NH205, Kharar, Sahibzada Ajit Singh Nagar, Punjab 140104",
+    "osm_way":  1225375109,
+    "center":  [
+                   30.781156,
+                   76.617657
+               ],
+    "zoom":  17,
+    "boundary":  [
+                     [
+                         30.781581,
+                         76.616232
+                     ],
+                     [
+                         30.782118,
+                         76.618128
+                     ],
+                     [
+                         30.780730,
+                         76.619014
+                     ],
+                     [
+                         30.779842,
+                         76.617618
+                     ],
+                     [
+                         30.781581,
+                         76.616232
+                     ]
+                 ],
+    "places":  [
+                   {
+                       "building":  "Rayat Bahra University",
+                       "longitude":  76.617657,
+                       "name":  "Main Campus",
+                       "zone":  "Academic",
+                       "latitude":  30.781156
+                   },
+                   {
+                       "building":  "Hospital",
+                       "longitude":  76.619988,
+                       "name":  "Rayat Bahra Super Speciality Hospital",
+                       "zone":  "Medical",
+                       "latitude":  30.774985
+                   }
+               ],
+    "attribution":  "Map data © OpenStreetMap contributors (ODbL)"
+}

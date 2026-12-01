@@ -1,0 +1,88 @@
+{
+  "generated": "2026-12-01T15:04:36.183Z",
+  "node": "v26.4.0",
+  "k": 10,
+  "window_days": [
+    1,
+    45
+  ],
+  "rows": [
+    {
+      "n": 250,
+      "naive_ms": 158.1,
+      "indexed_ms": 7.6,
+      "naive_comparisons": 62500,
+      "indexed_comparisons": 921,
+      "speedup": 20.9,
+      "naive_matches": 701,
+      "indexed_matches": 701
+    },
+    {
+      "n": 500,
+      "naive_ms": 404.5,
+      "indexed_ms": 27.2,
+      "naive_comparisons": 250000,
+      "indexed_comparisons": 3866,
+      "speedup": 14.9,
+      "naive_matches": 2804,
+      "indexed_matches": 2803
+    },
+    {
+      "n": 1000,
+      "naive_ms": 1365.2,
+      "indexed_ms": 84.4,
+      "naive_comparisons": 1000000,
+      "indexed_comparisons": 14929,
+      "speedup": 16.2,
+      "naive_matches": 8603,
+      "indexed_matches": 8596
+    },
+    {
+      "n": 2000,
+      "naive_ms": 6143.2,
+      "indexed_ms": 254.7,
+      "naive_comparisons": 4000000,
+      "indexed_comparisons": 60372,
+      "speedup": 24.1,
+      "naive_matches": 19081,
+      "indexed_matches": 19075
+    },
+    {
+      "n": 4000,
+      "naive_ms": 27129.5,
+      "indexed_ms": 1418.4,
+      "naive_comparisons": 16000000,
+      "indexed_comparisons": 243182,
+      "speedup": 19.1,
+      "naive_matches": 39453,
+      "indexed_matches": 39446
+    }
+  ],
+  "micros": [
+    {
+      "label": "Edit distance (10-letter words)",
+      "complexity": "O(m·n)",
+      "us_per_op": 5.109
+    },
+    {
+      "label": "Haversine distance",
+      "complexity": "O(1)",
+      "us_per_op": 0.114
+    },
+    {
+      "label": "Binary search in 100 000 sorted values",
+      "complexity": "O(log n)",
+      "us_per_op": 0.287
+    },
+    {
+      "label": "Top-10 of 100 000 values (min-heap)",
+      "complexity": "O(n log k)",
+      "us_per_op": 7903.96
+    },
+    {
+      "label": "Merge sort of 100 000 values",
+      "complexity": "O(n log n)",
+      "us_per_op": 107424.4
+    }
+  ]
+}
